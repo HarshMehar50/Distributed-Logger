@@ -11,7 +11,7 @@ public final class LogEventLimits {
     public static final int MESSAGE = 32 * 1024;
     public static final int TRACE_ID = 100;
     public static final int STACK_TRACE = 64 * 1024;
-    /** How many attributes one event may have. */
+    // How many attributes one event may have.
     public static final int ATTRIBUTES = 50;
     public static final int ATTRIBUTE_NAME = 100;
     public static final int ATTRIBUTE_VALUE = 1000;
