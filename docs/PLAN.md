@@ -15,7 +15,7 @@ Services (log client) -> collector API -> Kafka -> consumer -> PostgreSQL -> sea
 | PR | What it includes | Done when | Status |
 |---|---|---|---|
 | **1. Foundation** | Maven modules, Docker Compose, event model, database schema, CI | The server starts and connects to Kafka and Postgres | Built and tested locally |
-| **2. Ingestion** | Batch endpoint, validation, size limits, Kafka producer | A posted batch appears in Kafka | |
+| **2. Ingestion** | Batch endpoint, validation, size limits, Kafka producer | A posted batch appears in Kafka | Built and tested locally |
 | **3. Storage** | Batch consumer, bulk insert, deduplication, retries, dead-letter topic | Stopping Postgres mid-run causes no loss or duplicates | |
 | **4. Search** | Filters, cursor pagination, indexes, trace lookup | Logs can be queried by any filter | |
 | **5. Client library** | Logback appender, batching, bounded buffer, retry, trace ID propagation | Two demo services share a trace ID in search | |
@@ -43,3 +43,44 @@ docker compose up -d --wait
 ./mvnw -pl server -am spring-boot:run    # http://localhost:8091/actuator/health
 ./mvnw verify                            # tests start their own Kafka and Postgres
 ```
+
+## Sending logs
+
+`POST /logs` takes a batch and answers 202 once Kafka has stored all of it:
+
+```json
+{"events": [{
+  "id": "0b0e7a0c-3f0e-4c39-9d0c-5b7a3c1f2d11",
+  "timestamp": "2026-01-01T12:00:00Z",
+  "level": "ERROR",
+  "service": "orders",
+  "instance": "orders-1",
+  "message": "Payment failed",
+  "traceId": "abc123",
+  "stackTrace": null,
+  "attributes": {"orderId": "42"}
+}]}
+```
+
+`traceId`, `stackTrace` and `attributes` are optional. Levels are `TRACE`, `DEBUG`, `INFO`, `WARN` and
+`ERROR`. The size limits of each field are in `LogEventLimits`.
+
+| Status | Meaning | What the client should do |
+|---|---|---|
+| 202 | All events are stored in Kafka | Nothing |
+| 400 | An event is invalid, so none were accepted. `errors` lists up to 20 problems | Fix it, do not retry |
+| 411, 413 | No `Content-Length`, or a body over the limit | Send smaller batches |
+| 503 | Kafka did not store everything | Send the same batch again, with the same IDs |
+
+After a 503 some of the events may be in Kafka already. Sending them again is safe because PR 3 stores
+each ID once.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `logger.ingest.max-events` | 1000 | Events in one batch |
+| `logger.ingest.max-body-size` | 5MB | Size of one request |
+
+## Notes for later PRs
+
+- **PR 3:** PostgreSQL text cannot contain the character U+0000 or half a surrogate pair (an emoji cut
+  in two). The API accepts both, so replace them before inserting.
