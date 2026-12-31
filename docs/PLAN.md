@@ -16,7 +16,7 @@ Services (log client) -> collector API -> Kafka -> consumer -> PostgreSQL -> sea
 |---|---|---|---|
 | **1. Foundation** | Maven modules, Docker Compose, event model, database schema, CI | The server starts and connects to Kafka and Postgres | Built and tested locally |
 | **2. Ingestion** | Batch endpoint, validation, size limits, Kafka producer | A posted batch appears in Kafka | Built and tested locally |
-| **3. Storage** | Batch consumer, bulk insert, deduplication, retries, dead-letter topic | Stopping Postgres mid-run causes no loss or duplicates | |
+| **3. Storage** | Batch consumer, bulk insert, deduplication, retries, dead-letter topic | Stopping Postgres mid-run causes no loss or duplicates | Built and tested locally |
 | **4. Search** | Filters, cursor pagination, indexes, trace lookup | Logs can be queried by any filter | |
 | **5. Client library** | Logback appender, batching, bounded buffer, retry, trace ID propagation | Two demo services share a trace ID in search | |
 | **6. Operations, demo and docs** | Retention job, metrics, health checks, end-to-end tests, small load test, full Compose setup, README | Old logs are deleted, and one command runs the whole demo | |
@@ -72,15 +72,43 @@ docker compose up -d --wait
 | 411, 413 | No `Content-Length`, or a body over the limit | Send smaller batches |
 | 503 | Kafka did not store everything | Send the same batch again, with the same IDs |
 
-After a 503 some of the events may be in Kafka already. Sending them again is safe because PR 3 stores
-each ID once.
+After a 503 some of the events may be in Kafka already. Sending them again is safe because each ID is
+stored once.
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `logger.ingest.max-events` | 1000 | Events in one batch |
 | `logger.ingest.max-body-size` | 5MB | Size of one request |
 
-## Notes for later PRs
+## Storing logs
 
-- **PR 3:** PostgreSQL text cannot contain the character U+0000 or half a surrogate pair (an emoji cut
-  in two). The API accepts both, so replace them before inserting.
+Every server also reads from Kafka and writes to PostgreSQL. All servers share the work: start another
+one and Kafka gives it some of the partitions; if one dies, the others take over its partitions.
+
+- **Nothing is lost:** Kafka is told that a batch is done only after the database has stored it.
+- **Nothing is stored twice:** an event ID that is already in the table is ignored.
+- **Database down:** the batch is tried again until it succeeds, with pauses of 1 to 30 seconds.
+  Each failed attempt is logged. `POST /logs` keeps working in the meantime, because it only needs Kafka.
+- **Events that can never be stored**, such as invalid JSON, go to the topic `log-events-dlt`. The
+  headers `source` and `reason` say where the event came from and what was wrong. The rest of the batch
+  is stored as usual.
+- **Text PostgreSQL cannot store** (the character U+0000, or half an emoji) is replaced by U+FFFD.
+
+Kafka keeps events for 7 days by default, so a longer database outage would lose logs.
+
+To see the events that were set aside:
+
+```
+docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server 127.0.0.1:9092 --topic log-events-dlt --from-beginning --formatter-property print.headers=true
+```
+
+To see how far behind the consumers are (`LAG`):
+
+```
+docker compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server 127.0.0.1:9092 --describe --group log-storage
+```
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `spring.kafka.listener.concurrency` | 3 | Consumers in each server |
+| `logger.topic.partitions` | 3 | The most consumers that can work at once, over all servers |
