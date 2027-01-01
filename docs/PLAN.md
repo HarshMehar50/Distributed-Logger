@@ -17,7 +17,7 @@ Services (log client) -> collector API -> Kafka -> consumer -> PostgreSQL -> sea
 | **1. Foundation** | Maven modules, Docker Compose, event model, database schema, CI | The server starts and connects to Kafka and Postgres | Built and tested locally |
 | **2. Ingestion** | Batch endpoint, validation, size limits, Kafka producer | A posted batch appears in Kafka | Built and tested locally |
 | **3. Storage** | Batch consumer, bulk insert, deduplication, retries, dead-letter topic | Stopping Postgres mid-run causes no loss or duplicates | Built and tested locally |
-| **4. Search** | Filters, cursor pagination, indexes, trace lookup | Logs can be queried by any filter | |
+| **4. Search** | Filters, cursor pagination, indexes, trace lookup | Logs can be queried by any filter | Built and tested locally |
 | **5. Client library** | Logback appender, batching, bounded buffer, retry, trace ID propagation | Two demo services share a trace ID in search | |
 | **6. Operations, demo and docs** | Retention job, metrics, health checks, end-to-end tests, small load test, full Compose setup, README | Old logs are deleted, and one command runs the whole demo | |
 
@@ -112,3 +112,27 @@ docker compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-se
 |---|---|---|
 | `spring.kafka.listener.concurrency` | 3 | Consumers in each server |
 | `logger.topic.partitions` | 3 | The most consumers that can work at once, over all servers |
+
+## Searching logs
+
+`GET /logs` returns events, newest first. All parameters are optional and can be combined:
+
+| Parameter | Meaning |
+|---|---|
+| `service` | Exact name |
+| `level` | One or more, such as `level=WARN,ERROR` |
+| `from`, `to` | ISO times, such as `2026-01-01T12:00:00Z`. Includes `from` but not `to` |
+| `traceId` | Exact ID |
+| `text` | Anywhere in the message, ignoring case. At least three characters to be fast |
+| `limit` | 1-200 events per page, default 50 |
+| `cursor` | The `nextCursor` of the previous page, with the same other parameters. It is null on the last page |
+
+```
+curl "http://localhost:8091/logs?service=orders&level=ERROR&text=payment"
+```
+
+`GET /traces/{traceId}` returns everything logged for one request, oldest first and across all
+services. It shows up to 1,000 events, and `truncated` says whether there are more.
+
+A search is stopped after `logger.search.timeout` (10 seconds) and answered with 503, so that it cannot
+keep the database busy. New events can be found about a second after they were sent.

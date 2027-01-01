@@ -8,7 +8,6 @@ import java.time.ZoneOffset;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Pattern;
 import org.example.distributedlogger.common.LogEvent;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
@@ -17,10 +16,6 @@ import tools.jackson.databind.json.JsonMapper;
 
 @Repository
 class LogEventRepository {
-
-    // Valid in JSON but not in PostgreSQL: U+0000, and half of a surrogate pair such as an emoji that was
-    // cut in two. Whole pairs do not match, because Java matches them as one character.
-    private static final Pattern NOT_STORABLE = Pattern.compile("[\\x{0}\\x{D800}-\\x{DFFF}]");
 
     private static final String INSERT = """
             INSERT INTO log_events
@@ -53,22 +48,18 @@ class LogEventRepository {
         insert.setObject(2, timestamp == null ? null : timestamp.atOffset(ZoneOffset.UTC),
                 Types.TIMESTAMP_WITH_TIMEZONE);
         insert.setString(3, event.level() == null ? null : event.level().name());
-        insert.setString(4, storable(event.service()));
-        insert.setString(5, storable(event.instance()));
-        insert.setString(6, storable(event.message()));
-        insert.setString(7, storable(event.traceId()));
-        insert.setString(8, storable(event.stackTrace()));
+        insert.setString(4, StorableText.of(event.service()));
+        insert.setString(5, StorableText.of(event.instance()));
+        insert.setString(6, StorableText.of(event.message()));
+        insert.setString(7, StorableText.of(event.traceId()));
+        insert.setString(8, StorableText.of(event.stackTrace()));
         insert.setString(9, attributes(event.attributes()));
     }
 
     private String attributes(Map<String, String> attributes) {
         Map<String, String> storable = new LinkedHashMap<>();
-        attributes.forEach((name, value) -> storable.put(storable(name), storable(value)));
+        attributes.forEach((name, value) -> storable.put(StorableText.of(name), StorableText.of(value)));
         return json.writeValueAsString(storable);
-    }
-
-    static String storable(String text) {
-        return text == null ? null : NOT_STORABLE.matcher(text).replaceAll("\uFFFD");
     }
 
 }
