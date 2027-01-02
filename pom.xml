@@ -31,10 +31,11 @@
         <module>common</module>
         <module>client</module>
         <module>server</module>
+        <module>demo</module>
     </modules>
     <properties>
         <java.version>21</java.version>
-        <!-- Only the server is an application. It turns this off. -->
+        <!-- Only the server and the demo are applications. They turn this off. -->
         <spring-boot.run.skip>true</spring-boot.run.skip>
     </properties>
 
@@ -43,6 +44,11 @@
             <dependency>
                 <groupId>org.example</groupId>
                 <artifactId>distributed-logger-common</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.example</groupId>
+                <artifactId>distributed-logger-client</artifactId>
                 <version>${project.version}</version>
             </dependency>
         </dependencies>

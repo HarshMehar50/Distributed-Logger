@@ -18,7 +18,7 @@ Services (log client) -> collector API -> Kafka -> consumer -> PostgreSQL -> sea
 | **2. Ingestion** | Batch endpoint, validation, size limits, Kafka producer | A posted batch appears in Kafka | Built and tested locally |
 | **3. Storage** | Batch consumer, bulk insert, deduplication, retries, dead-letter topic | Stopping Postgres mid-run causes no loss or duplicates | Built and tested locally |
 | **4. Search** | Filters, cursor pagination, indexes, trace lookup | Logs can be queried by any filter | Built and tested locally |
-| **5. Client library** | Logback appender, batching, bounded buffer, retry, trace ID propagation | Two demo services share a trace ID in search | |
+| **5. Client library** | Logback appender, batching, bounded buffer, retry, trace ID propagation | Two demo services share a trace ID in search | Built and tested locally |
 | **6. Operations, demo and docs** | Retention job, metrics, health checks, end-to-end tests, small load test, full Compose setup, README | Old logs are deleted, and one command runs the whole demo | |
 
 ## Out of scope for now
@@ -30,9 +30,10 @@ Kubernetes.
 
 | Module | Contents |
 |---|---|
-| `common` | The log event, shared by the other two |
-| `client` | The Logback appender (empty until PR 5) |
+| `common` | The log event, shared by the client and the server |
+| `client` | The Logback appender and trace ID support that services add |
 | `server` | Collector, consumer and search, in one Spring Boot app |
+| `demo` | Two small services, `orders` and `payments`, that use the client |
 
 ## Running locally
 
@@ -136,3 +137,68 @@ services. It shows up to 1,000 events, and `truncated` says whether there are mo
 
 A search is stopped after `logger.search.timeout` (10 seconds) and answered with 503, so that it cannot
 keep the database busy. New events can be found about a second after they were sent.
+
+## Using the client in a service
+
+Services keep logging as usual, with `log.info(...)`. To send their logs here:
+
+1. Run `./mvnw install -DskipTests` once, and add the dependency:
+
+   ```xml
+   <dependency>
+       <groupId>org.example</groupId>
+       <artifactId>distributed-logger-client</artifactId>
+       <version>0.0.1-SNAPSHOT</version>
+   </dependency>
+   ```
+
+2. Add the appender to `logback-spring.xml`. `demo/src/main/resources` has a complete example.
+
+   ```xml
+   <appender name="LOG_SERVER" class="org.example.distributedlogger.client.DistributedLoggerAppender">
+       <url>http://localhost:8091</url>
+       <service>orders</service>
+   </appender>
+   ```
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `url` | `http://localhost:8091` | The log server |
+| `service` | none, required | Name of the service |
+| `instance` | host name and process ID | Which copy of the service |
+| `bufferSize` | 16MB | Memory for events that wait to be sent |
+| `lingerMillis` | 500 | Wait for more events before sending some |
+| `shutdownMillis` | 5000 | How long stopping may be delayed to send the last events |
+
+- **Logging never waits for the log server.** While it is down, events wait in memory and are sent later.
+  When the buffer is full, new events are dropped. How many is logged once the server is back.
+- **Events in memory are lost if the service crashes**, so the last half second may be missing.
+- **Problems with sending** are printed to the console (stderr), once when they start and once when they end.
+- The name of the logger, the thread, MDC values and `addKeyValue` values are sent as attributes. Text
+  that is too long for the server is cut.
+
+### Trace IDs
+
+In Spring Boot web services this needs no setup. Each request gets the ID from its `X-Trace-Id` header,
+or a new one, and the response has it too. Calls made with an injected `RestClient.Builder` pass it on.
+
+- For a `RestTemplate`, or a `RestClient` from `RestClient.create()`, add a `TraceIdInterceptor`.
+- The ID belongs to the thread. Work handed to another thread (`@Async`, executors) is logged without it,
+  unless the MDC is copied.
+
+## Trying the demo
+
+```
+docker compose up -d --wait
+./mvnw package -DskipTests
+java -jar server/target/distributed-logger-server-0.0.1-SNAPSHOT.jar
+java -jar demo/target/distributed-logger-demo-0.0.1-SNAPSHOT.jar
+java -jar demo/target/distributed-logger-demo-0.0.1-SNAPSHOT.jar --spring.application.name=payments --server.port=8102
+```
+
+Each `java` command needs its own terminal, and Java 21. Then order something. Order 13 always fails:
+
+```
+curl -i -X POST http://localhost:8101/orders/13
+curl http://localhost:8091/traces/<the X-Trace-Id of the response>
+```
